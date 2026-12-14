@@ -432,6 +432,7 @@ impl Rgi2 {
 }
 
 fn bracket<F: FnMut(f64) -> f64>(f: &mut F) -> (f64, f64, f64, f64, f64, f64) {
+    #[allow(clippy::approx_constant)]
     const GOLD: f64 = 1.618034;
     const SMALL: f64 = 1e-21;
     const GROW: f64 = 110.0;

@@ -86,15 +86,19 @@ fn parse_npy(b: &[u8]) -> std::result::Result<Array, String> {
     let data = &b[start + hlen..];
     let values = match descr {
         "<f4" => Values::F32(
-            data.chunks_exact(4)
+            data.as_chunks::<4>()
+                .0
+                .iter()
                 .take(count)
-                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .map(|c| f32::from_le_bytes(*c))
                 .collect(),
         ),
         "<f8" => Values::F64(
-            data.chunks_exact(8)
+            data.as_chunks::<8>()
+                .0
+                .iter()
                 .take(count)
-                .map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+                .map(|c| f64::from_le_bytes(*c))
                 .collect(),
         ),
         d => return Err(format!("dtype {d} unsupported")),
