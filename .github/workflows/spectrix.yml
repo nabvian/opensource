@@ -1,0 +1,29 @@
+name: Spectrix
+
+on:
+  push:
+    paths:
+      - "rust/libraries/spectrix/**"
+      - ".github/workflows/spectrix.yml"
+  pull_request:
+    paths:
+      - "rust/libraries/spectrix/**"
+      - ".github/workflows/spectrix.yml"
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust/libraries/spectrix
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --release --all-targets -- -D warnings
+      - run: cargo test --release

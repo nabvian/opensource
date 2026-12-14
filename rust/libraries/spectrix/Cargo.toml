@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["spectrix", "validation"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
