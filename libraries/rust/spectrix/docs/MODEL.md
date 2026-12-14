@@ -126,9 +126,58 @@ All elementary functions come from pure-Rust `libm`. Every sum follows a fixed o
 
 The same input therefore gives the same bits on every operating system and CPU.
 
-## 10. Known limitations
+## 10. Extended model
+
+`Params::refine` switches on physics beyond SpekPy's model. Every option is off by default, so the default results are unchanged. All options need open data. `Refinements::extended()` turns on the partial-wave angular distributions and the radiative loss.
+
+### 10.1 Partial-wave angular distributions (`Angular::PartialWave`)
+
+SpekPy's `casim` model uses the shape function (1 − β cos θ)⁻² for the angle between electron and photon directions. The partial-wave option replaces it with the doubly differential cross-sections of BremsLib v2.0.8 (`DDCS` folder), for the target element:
+
+- every incident energy T up to 300 keV, at the 13 tabulated values of k/T, at 0–180° in 1° steps;
+- each angular distribution is normalised so that 2π ∫ p(θ) sin θ dθ = 1 (trapezoidal rule);
+- values are interpolated linearly in θ, linearly in k/T, and linearly in ln T, clamped at the ends of each grid.
+
+The distribution is folded with the electron angular distributions p_Ω exactly as the Kissel–Quarles–Pratt option is. It works with `casim`, `kqp` and `sim` physics.
+
+### 10.2 Anode surface roughness (`anode_roughness_um`)
+
+An equivalent layer of target material, of thickness d, is added to every photon's escape path. It is crossed along the same oblique path as the target itself, so its effect grows as the take-off angle shrinks, and it varies across the field with the heel effect. This is different from adding a flat tungsten filter, which is crossed at the obliquity of the filter plane.
+
+`fit_anode_roughness` finds d, between 0 and a given limit, that minimises Σ (HVL_model / HVL_measured − 1)² over any number of measured HVLs (bounded scalar minimisation).
+
+### 10.3 Radiative loss in μen/ρ (`radiative_loss`)
+
+μen/ρ = (N_A/A) [ Σ_s σ_s (1 − X_s/E − (E − B_s)/E · Y(E − B_s)) + ∫ dσ_inc · (T/E) · (1 − Y(T)) ]
+
+| Term | Meaning |
+|---|---|
+| B_s | binding energy of subshell s (EADL2025) |
+| Y(T) | radiation yield of an electron of energy T in the medium: (1/T) ∫ S_rad/(S_col + S_rad) dT′ |
+| dσ_inc | Klein–Nishina × S(x), integrated over angle with T the electron energy at each angle |
+
+Stopping powers come from EEDL2025 (MF23 cross-sections, MF26 energy losses):
+
+- S_rad = n σ_brem · ΔE_brem (MT 527);
+- S_col = n [σ_exc · ΔE_exc (MT 528) + Σ_i σ_i (B_i + Ē′_i) (MT 534–572)], with Ē′_i the mean secondary-electron energy of each subshell spectrum.
+
+Below 12 eV EEDL has no collision loss, so the integral for Y starts at 100 eV, where S_rad/S_col is about 10⁻⁶. Auger electrons are not followed. The μen/ρ model does not include pair production and is valid only below 1.022 MeV.
+
+Checks: water collision stopping power 4.12 MeV cm²/g at 100 keV and 1.83 at 1 MeV; water radiation yield 3.7 × 10⁻³ at 1 MeV; g for air 2–4 × 10⁻⁴ from 30 to 150 keV and 1.65 × 10⁻³ at 662 keV.
+
+### 10.4 Air at measured conditions (`Air::Conditions`)
+
+Dry air keeps the U.S. Standard Atmosphere 1976 composition. Density follows the ideal-gas law from the standard's sea-level point (1.2250 kg/m³ at 101 325 Pa and 288.15 K, Table 2). Water vapour is added at partial pressure p_v = RH · p_sat(T). p_sat comes from IAPWS SR1-86(1992), the revised supplementary release on saturation properties of ordinary water substance (equation 1), valid from 273.16 K to 647.096 K. At PTB's reference conditions (20 °C, 101.3 kPa, 65 %), the computed density agrees with PTB's stated 1.1974 × 10⁻³ g/cm³ to better than 0.1 %.
+
+### 10.5 Uncertainty propagation (`Beam::uncertainty`)
+
+For given standard uncertainties of tube voltage, anode angle, filter thicknesses (relative) and anode roughness, Spectrix rebuilds the beam with each input moved up and down by its uncertainty. It reports each contribution as half the central difference and combines them in quadrature, for air kerma, HVL1 Al, HVL1 Cu and mean energy.
+
+The data libraries do not give physics uncertainties: BremsLib lists only its numerical uncertainty (10⁻⁵ to 10⁻³), and EPICS2025 gives none. Data uncertainty is therefore not included.
+
+## 11. Known limitations
 
 - **Low-energy absorption.** EPICS2025 and PENELOPE photoabsorption differ by about 2.5% below 30 keV in air and water. This shows up as a +1 to +1.7% HVL1 Al offset in the softest beams (IEC RQR) against the PTB catalogue.
 - **Line energies.** EADL line energies are binding-energy differences, about 0.1–0.2 keV above measured K lines for W.
-- **Radiative loss.** The radiative loss fraction g is not included in μen/ρ.
+- **Radiative loss.** Without `radiative_loss`, g is not included in μen/ρ. Below 150 keV it changes air kerma by less than 0.04%.
 - **Not ported.** SpekPy's legacy v1 and SpekCalc models.

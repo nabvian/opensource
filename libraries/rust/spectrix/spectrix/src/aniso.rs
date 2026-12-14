@@ -2,7 +2,7 @@ use crate::error::{Error, Result};
 use crate::math::{self, PI};
 use crate::npz::Npz;
 use crate::numeric::{self, Grid, LinearExtrap, QuadSpline, Rgi2, Tap};
-use crate::open::{Element, OpenData};
+use crate::open::{AngularTable, Element, OpenData};
 use crate::tables::DataDir;
 use std::sync::Arc;
 
@@ -121,6 +121,46 @@ impl BremSource {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Angular {
+    #[default]
+    SpekPy,
+    PartialWave,
+}
+
+impl Angular {
+    pub fn name(self) -> &'static str {
+        match self {
+            Angular::SpekPy => "spekpy",
+            Angular::PartialWave => "partial-wave",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "spekpy" => Ok(Angular::SpekPy),
+            "partial-wave" => Ok(Angular::PartialWave),
+            _ => Err(Error::input(format!(
+                "angular '{s}' (expected 'spekpy' or 'partial-wave')"
+            ))),
+        }
+    }
+}
+
+fn escape_depths(inp: &Input, x: &[f64], thick: Option<f64>) -> Vec<f64> {
+    match (inp.trans, thick) {
+        (true, Some(th)) => x.iter().map(|&v| th - v).collect(),
+        _ => x.to_vec(),
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Surface {
+    pub mu_brem: Vec<f64>,
+    pub mu_char: Vec<f64>,
+    pub summed_path: f64,
+}
+
 pub struct Input<'a> {
     pub target: Target,
     pub shape: Shape,
@@ -135,6 +175,7 @@ pub struct Input<'a> {
     pub thick_um: Option<f64>,
     pub trans: bool,
     pub open: Option<&'a OpenData>,
+    pub angular: Angular,
 }
 
 #[derive(Clone, Debug)]
@@ -571,9 +612,21 @@ enum ShapeFn {
     Uniform(f64),
     Shared(Vec<f64>),
     PerEnergy(Kqp),
+    PartialWave(Arc<AngularTable>),
 }
 
 fn shape_function(data: &DataDir, inp: &Input, dirs: &Directions, e: &[f64]) -> Result<ShapeFn> {
+    if inp.angular == Angular::PartialWave {
+        if inp.shape == Shape::Uni {
+            return Err(Error::input(
+                "partial-wave angular distributions need physics casim, kqp or sim",
+            ));
+        }
+        let o = inp.open.ok_or_else(|| {
+            Error::input("partial-wave angular distributions need open data (Params::open)")
+        })?;
+        return Ok(ShapeFn::PartialWave(o.angular(inp.target.z())?));
+    }
     Ok(match inp.shape {
         Shape::Uni => ShapeFn::Uniform(1.0 / (4.0 * PI)),
         Shape::Kqp => {
@@ -631,10 +684,7 @@ fn brems(data: &DataDir, inp: &Input, g: &Geometry) -> Result<Part> {
     if let Some(th) = thick {
         x.iter_mut().for_each(|v| *v = v.min(th));
     }
-    let x_escape: Vec<f64> = match (inp.trans, thick) {
-        (true, Some(th)) => x.iter().map(|&v| th - v).collect(),
-        _ => x.clone(),
-    };
+    let x_escape = escape_depths(inp, &x, thick);
     let cs = cross_sections(data, inp, &e)?;
     let shape = shape_function(data, inp, &dirs, &e)?;
     let nt = dirs.theta.len();
@@ -687,6 +737,18 @@ fn brems(data: &DataDir, inp: &Input, g: &Geometry) -> Result<Part> {
                     );
                     for ie in 0..n_e {
                         sh[t * n_e + ie] = g3.eval(&[tt, u_taps[ie], e_taps[ie]], RESOLUTION);
+                    }
+                }
+                normalized_shape(&mut sh, nt, n_e);
+                per_energy = fold(p, &sh, nt, n_e, nx, dirs.domega_e);
+                &per_energy
+            }
+            ShapeFn::PartialWave(table) => {
+                let p = pen.pomega.as_ref().expect("pomega");
+                let mut sh = vec![0.0; nt * n_e];
+                for t in 0..nt {
+                    for ie in 0..n_e {
+                        sh[t * n_e + ie] = table.eval(dirs.theta[t], k[i] / e[ie], e[ie]);
                     }
                 }
                 normalized_shape(&mut sh, nt, n_e);
@@ -828,10 +890,7 @@ fn characteristic(data: &DataDir, inp: &Input, g: &Geometry) -> Result<Part> {
         None => 20.0 * csda,
     };
     let x = numeric::arange(0.0, dmax + 0.5 * dx, dx);
-    let x_escape: Vec<f64> = match (inp.trans, thick) {
-        (true, Some(th)) => x.iter().map(|&v| th - v).collect(),
-        _ => x.clone(),
-    };
+    let x_escape = escape_depths(inp, &x, thick);
     let xs: Vec<f64> = x.iter().map(|&v| v / csda).collect();
     let nx = x.len();
     let fl = data.advanced(&format!("FluorescenceZ{z}.npz"))?;
@@ -906,14 +965,41 @@ fn characteristic(data: &DataDir, inp: &Input, g: &Geometry) -> Result<Part> {
     Ok((char_k, char_kx, filt, x))
 }
 
-pub fn emission(data: &DataDir, inp: &Input) -> Result<Emission> {
+fn surface(data: &DataDir, inp: &Input, g: &Geometry) -> Result<Surface> {
+    let z = inp.target.z();
+    let k = inp.k;
+    let dk = k[1] - k[0];
+    let with_ra = Attenuation::load(data, z, true, inp.open)?;
+    let without_ra = Attenuation::load(data, z, false, inp.open)?;
+    let mu_brem = k
+        .iter()
+        .map(|&kk| {
+            let sub: Vec<f64> = (0..11)
+                .map(|j| with_ra.mac((kk - dk * 0.5) + (dk * 0.1) * j as f64))
+                .collect();
+            numeric::mean(&sub) * with_ra.rho
+        })
+        .collect();
+    let mu_char = k
+        .iter()
+        .map(|&kk| without_ra.mac(kk) * without_ra.rho)
+        .collect();
+    Ok(Surface {
+        mu_brem,
+        mu_char,
+        summed_path: g.inv_sin * g.inv_cos,
+    })
+}
+
+pub fn emission(data: &DataDir, inp: &Input) -> Result<(Emission, Surface)> {
     if inp.k.len() < 2 {
         return Err(Error::input("at least two energy bins are required"));
     }
     let g = Geometry::new(inp);
     let (brem_k, brem_kt, filt, t) = brems(data, inp, &g)?;
     let (char_k, char_kt, filt_char, t_char) = characteristic(data, inp, &g)?;
-    Ok(match inp.shape {
+    let surf = surface(data, inp, &g)?;
+    let em = match inp.shape {
         Shape::Kqp | Shape::Sim => Emission::Summed { brem_k, char_k },
         Shape::Uni | Shape::Casim => Emission::Depth {
             brem_kt,
@@ -923,5 +1009,6 @@ pub fn emission(data: &DataDir, inp: &Input) -> Result<Emission> {
             filt,
             filt_char,
         },
-    })
+    };
+    Ok((em, surf))
 }

@@ -37,22 +37,30 @@ Spectrix is a calculation tool for engineering and research. It is **not a medic
 
 ## Accuracy
 
-**Against measured reference beams.** Spectrix was compared with the PTB catalogue of IEC reference beams, RQR2–10 and RQA2–10 (Ankerhold, PTB-Dos-34, 2000, [doi:10.7795/110.20190315B](https://doi.org/10.7795/110.20190315B)). PTB's values come from spectra measured with a germanium spectrometer. Spectrix used open data, the presets' 1 m air layer, and air kerma from EPICS2025:
+**Against measured reference beams.** Spectrix was compared with the PTB catalogue of IEC reference beams, RQR2–10 and RQA2–10 (Ankerhold, PTB-Dos-34, 2000, [doi:10.7795/110.20190315B](https://doi.org/10.7795/110.20190315B)). PTB's values come from spectra measured with a germanium spectrometer. Both models were given PTB's documented set-up: 20° tungsten anode, Be window, 250 µm Kapton monitor chamber, the filtration of PTB's Table 2.4, and 1 m of air. Mean |difference| from PTB, with the worst case in brackets:
 
 | | HVL1 Al | HVL2 Al | HVL1 Cu | HVL2 Cu | Mean energy |
 |---|---|---|---|---|---|
-| Mean difference | 0.8% | 0.5% | 0.7% | 1.3% | 0.5% |
-| Worst | +1.7% | −0.9% | −3.3% | −2.3% | −1.7% |
+| SpekPy 2.5.4 (its own model and tables, dry air) | 1.12% (+2.3%) | **0.24%** (+1.5%) | 0.80% (+5.3%) | 1.12% (+3.6%) | 0.61% (+1.2%) |
+| Spectrix, open data, air at PTB's conditions | **1.07%** (+2.5%) | 0.45% (+1.7%) | 0.89% (+5.0%) | 1.24% (+3.2%) | 0.45% (+1.2%) |
+| Spectrix, extended model (`Refinements::extended()`) | 1.12% (+2.5%) | 0.33% (+1.7%) | **0.75%** (+4.9%) | **1.11%** (+3.1%) | **0.40%** (+1.1%) |
+
+What this shows:
+
+- On open data alone, Spectrix is as accurate as SpekPy with its NIST-derived and PENELOPE tables.
+- The extended model is the closest of the three for HVL1 Cu, HVL2 Cu and mean energy. SpekPy is closest for HVL2 Al.
+- Every model shows the same pattern: HVL1 Al about 1.5 % high for the RQR beams, and the RQA10 HVLs about 5 % high. Because the pattern is shared, it does not come from the physics that differs between them. It lies in what they have in common (the electron model), in the set-up, or in PTB's analysis. For RQA10, PTB's Table 2.4 gives 50 mm Al, while the measured HVLs are better matched by the 42.5 mm in SpekPy's preset.
+- The differences between models are now smaller than the residual against PTB. Telling them apart further needs measured spectra rather than HVLs.
 
 **Against SpekPy 2.5.4.** Running the same model and the same data, Spectrix reproduces SpekPy to within 6e-13 relative in every spectrum bin, and to within 4e-15 in kerma, fluence, mean energy and HVL. It is about 30 times faster.
 
-Details are in [`validation/`](validation/).
+Details, per-beam tables, and the anode-roughness leave-one-out test are in [`validation/`](validation/).
 
 ## Install
 
 ```toml
 [dependencies]
-spectrix = "0.1"
+spectrix = "0.2"
 ```
 
 Spectrix has three dependencies: `libm`, `miniz_oxide` and `serde_json`. It runs on any platform with IEEE-754 double precision.
@@ -66,6 +74,7 @@ Spectrix ships no data. Download it once, from the official sources:
 | **SpekPy data folder** (`spekpy/data`): electron penetration, characteristic emission and shape-function tables, materials, presets | `pip install spekpy==2.5.4`, then use the installed `spekpy/data` folder ([SpekPy](https://bitbucket.org/spekpy/spekpy_release)) | MIT | always |
 | **EPICS2025** `EPDL2025.ALL` and `EADL2025.ALL` | https://nuclear.llnl.gov/EPICS/ (ENDF2025 folder) | CC BY 4.0 | open data (default) |
 | **BremsLib v2.0.8** `BremsLib_v2.0.zip` (keep it zipped) | https://data.mendeley.com/datasets/6zfsc9xsz8 | CC BY 4.0 | open data (default) |
+| **EPICS2025** `EEDL2025.ALL` | https://nuclear.llnl.gov/EPICS/ (ENDF2025 folder) | CC BY 4.0 | only for `radiative_loss` |
 
 Some files in SpekPy's data folder are derived from NIST Standard Reference Data: `tables/advanced/NIST.npz`, `tables/nist_*.dat`, `tables/atwts.dat`, and most `matl_def` compositions. In the default open mode, Spectrix reads none of them. They are used only if you choose SpekPy's own tables or the NIST cross-section (see below). Their use is subject to NIST's terms.
 
@@ -194,13 +203,63 @@ The export holds a `#` header listing every input and the standard results, then
 
 A state file stores the tube, the data mode, the geometry, the filters, any custom materials and the reference normalisation, in SpekPy's `.state` JSON layout. Loading it rebuilds a bit-identical beam.
 
+### Beyond SpekPy: the extended model
+
+```rust
+use spectrix::{Air, AirConditions, Beam, DataDir, Kerma, OpenData, Params, Refinements, Tolerances};
+
+fn main() -> spectrix::Result<()> {
+    let data = DataDir::new("/path/to/spekpy/data")?;
+    let open = OpenData::with_electrons(
+        "/path/to/EPDL2025.ALL",
+        "/path/to/EADL2025.ALL",
+        "/path/to/EEDL2025.ALL",
+        "/path/to/BremsLib_v2.0.zip",
+        Air::Conditions(AirConditions { temperature_c: 22.0, pressure_kpa: 99.8, relative_humidity: 0.45 }),
+    )?;
+    let params = Params {
+        kvp: Some(80.0),
+        th: Some(12.0),
+        open: Some(open),
+        refine: Refinements { anode_roughness_um: 1.5, ..Refinements::extended() },
+        ..Params::default()
+    };
+    let mut beam = Beam::new(data, params)?;
+    beam.filter("Al", 2.5)?;
+    let hvl = beam.hvl1("Al", Kerma::Air)?;
+    let u = beam.uncertainty(&Tolerances {
+        kvp_kv: 1.0,
+        anode_angle_deg: 0.5,
+        filter_relative: 0.02,
+        anode_roughness_um: 0.5,
+    })?;
+    println!("HVL1 {hvl:.3} ± {:.3} mm Al", u.hvl_1_al.standard_uncertainty);
+    for (source, c) in &u.hvl_1_al.contributions {
+        println!("  {source}: {c:+.4} mm");
+    }
+    Ok(())
+}
+```
+
+| Option | What it does |
+|---|---|
+| `Refinements::angular = Angular::PartialWave` | Bremsstrahlung angular distributions from BremsLib's partial-wave doubly differential cross-sections for the target element, in place of SpekPy's analytic shape |
+| `Refinements::anode_roughness_um` | An equivalent target-material layer on the anode surface, crossed along each photon's oblique escape path, for rough or aged anodes. `Beam::set_anode_roughness` changes it without rebuilding the beam |
+| `fit_anode_roughness(data, &[HvlMeasurement], max_um)` | Fits the roughness layer to your own measured HVLs |
+| `Refinements::radiative_loss` | Includes the energy that secondary electrons re-radiate (the g factor) in μen/ρ, computed from EEDL2025 stopping powers. Needs `OpenData::with_electrons` |
+| `Air::Conditions` | Air at a measured temperature, pressure and humidity, in place of standard dry air |
+| `Beam::uncertainty(&Tolerances)` | Standard uncertainty of air kerma, HVL1 Al, HVL1 Cu and mean energy from tolerances on kVp, anode angle, filter thickness and roughness, with each contribution listed |
+| `OpenData::stopping_power`, `radiative_yield` | Electron collision and radiative stopping powers and radiation yield, for any element or material |
+
+All options are off by default, and with them off the results are unchanged. `Refinements::extended()` turns on the partial-wave distributions and the radiative loss.
+
 ### SpekPy's own tables and NIST data (optional)
 
 To reproduce SpekPy exactly, set `tables: Tables::SpekPy`. Spectrix then uses SpekPy's attenuation, kerma and line tables. With `brem_source: Some(BremSource::Nist)`, or SpekPy's default physics, it also uses SpekPy's NIST-derived bremsstrahlung table. Only choose this if your use of those files is permitted under NIST's terms.
 
 ## Spectrix and SpekPy
 
-Spectrix uses the physics model published for SpekPy v2: the same electron Monte Carlo tables, the same angular shape functions, the same integration scheme. What it adds is in the data, the engineering and the reproducibility.
+By default Spectrix uses the physics model published for SpekPy v2: the same electron Monte Carlo tables, the same angular shape functions, the same integration scheme. On top of that it adds newer open data, optional physics refinements, uncertainty propagation, and bit-level reproducibility.
 
 **What Spectrix adds**
 
@@ -214,6 +273,11 @@ Spectrix uses the physics model published for SpekPy v2: the same electron Monte
 | Reproducibility | Results depend on the numpy, BLAS and libm build: the last bits differ between machines | Bit-identical on every platform, pinned by a test |
 | Speed | — | About 30 times faster on the validation suite (0.7 s vs 19.4 s); one HVL in about 14 µs |
 | Runtime | Python, numpy, scipy | One Rust library, three small dependencies, no Python |
+| Bremsstrahlung angular distribution | Analytic (1 − β cos θ)⁻² or Kissel–Quarles–Pratt tables | Also BremsLib partial-wave doubly differential cross-sections, per element (`Angular::PartialWave`) |
+| Rough or aged anodes | Not modelled | Surface layer on the escape path, with calibration to measured HVLs |
+| Air | Fixed dry-air composition and density | Any temperature, pressure and humidity |
+| Radiative loss g in μen/ρ | Taken from fixed tables | Computed from EEDL2025 electron stopping powers, for any material |
+| Uncertainty of results | Not provided | Kerma, HVL and mean-energy uncertainties from input tolerances, with each contribution listed |
 | Validation published with the code | SpekPy has its own validation papers | Bit-level comparison with SpekPy, plus comparison with the measured PTB catalogue, both reproducible from this repository |
 
 **What SpekPy has that Spectrix does not**
@@ -241,7 +305,7 @@ SpekPy's legacy `spekpy-v1` and SpekCalc models, which are refused with `Error::
 SPEKPY_DATA=/abs/path/to/spekpy/data SPECTRIX_OPEN_DATA=/abs/path/to/open-data cargo test --release
 ```
 
-`SPECTRIX_OPEN_DATA` points to a folder containing `epics2025/EPDL2025.ALL`, `epics2025/EADL2025.ALL` and `bremslib/BremsLib_v2.0.zip`. Tests whose data is missing are skipped.
+`SPECTRIX_OPEN_DATA` points to a folder containing `epics2025/EPDL2025.ALL`, `epics2025/EADL2025.ALL`, `epics2025/EEDL2025.ALL` and `bremslib/BremsLib_v2.0.zip`. Tests whose data is missing are skipped.
 
 ## Licence
 
@@ -255,6 +319,7 @@ The data has its own licences, which apply whenever you use it:
 | BremsLib v2.0.8 | CC BY 4.0 | A. Poškus, At. Data Nucl. Data Tables 166 (2025) 101734, doi:10.17632/6zfsc9xsz8.9 |
 | SpekPy data | MIT | SpekPy, Bujila and Poludniowski |
 | U.S. Standard Atmosphere 1976 (air composition, built into the code) | Public domain | NOAA-S/T 76-1562 |
+| IAPWS SR1-86(1992) (vapour-pressure equation, built into the code) | Unrestricted publication | IAPWS, *Revised Supplementary Release on Saturation Properties of Ordinary Water Substance* (1992) |
 
 ## Citing
 

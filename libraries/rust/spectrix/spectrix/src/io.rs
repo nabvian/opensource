@@ -1,6 +1,6 @@
-use crate::aniso::{BremSource, Emission, Target};
+use crate::aniso::{Angular, BremSource, Emission, Surface, Target};
 use crate::beam::{
-    resolve_open, Beam, External, Geometry, Kerma, Params, Physics, Reference, Tables,
+    resolve_open, Beam, External, Geometry, Kerma, Params, Physics, Reference, Refinements, Tables,
 };
 use crate::error::{Error, Result};
 use crate::math;
@@ -75,6 +75,12 @@ impl Beam {
                 "z must be finite and non-zero, and mas positive",
             ));
         }
+        if base.refine.anode_roughness_um != 0.0 || base.refine.angular != Angular::SpekPy {
+            return Err(Error::Unsupported(
+                "anode roughness and angular models apply to modelled beams, not imported spectra"
+                    .into(),
+            ));
+        }
         let rows = read_columns(path, delimiter)?;
         let (mut k, mut brem, mut char) = (Vec::new(), Vec::new(), Vec::new());
         for r in &rows {
@@ -126,6 +132,7 @@ impl Beam {
             brem_source,
             k,
             Emission::Summed { brem_k, char_k },
+            Surface::default(),
         )?;
         b.external = Some(External {
             path: path.display().to_string(),
@@ -254,6 +261,9 @@ impl Beam {
                 "trans": p.trans,
                 "tables": p.tables.name(),
                 "brem_source": self.brem_source.name(),
+                "angular": p.refine.angular.name(),
+                "anode_roughness_um": p.refine.anode_roughness_um,
+                "radiative_loss": p.refine.radiative_loss,
             },
             "spectrum_parameters": {
                 "x": g.x,
@@ -323,6 +333,14 @@ impl Beam {
             tables,
             open,
             geometry,
+            refine: Refinements {
+                angular: str_of(&mp["angular"])
+                    .map(|s| Angular::parse(&s))
+                    .transpose()?
+                    .unwrap_or_default(),
+                anode_roughness_um: number(&mp["anode_roughness_um"]).unwrap_or(0.0),
+                radiative_loss: mp["radiative_loss"].as_bool().unwrap_or(false),
+            },
         };
         let ext = &v["external_spectrum"];
         let mut b = match str_of(&ext["external_spectrum"]) {

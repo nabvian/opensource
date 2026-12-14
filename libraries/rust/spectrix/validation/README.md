@@ -22,12 +22,24 @@ Two checks:
 
 The energy grid is bit-identical in every case. Spectrix ran the suite in 0.7 s, against 19.4 s for SpekPy.
 
-**PTB comparison** (IEC RQR2–10 and RQA2–10, open data):
+**PTB comparison** (IEC RQR2–10 and RQA2–10). Mean |difference| from PTB, worst case in brackets:
 
-| | HVL1 Al | HVL2 Al | HVL1 Cu | HVL2 Cu | Mean energy |
+| Configuration | HVL1 Al | HVL2 Al | HVL1 Cu | HVL2 Cu | Mean energy |
 |---|---|---|---|---|---|
-| Mean difference | 0.8% | 0.5% | 0.7% | 1.3% | 0.5% |
-| Worst | +1.7% | −0.9% | −3.3% | −2.3% | −1.7% |
+| A. SpekPy 2.5.4, presets as shipped | 0.86% (+1.5%) | 0.31% (−1.0%) | 0.68% (−3.0%) | 1.19% (−2.0%) | 0.68% (−1.7%) |
+| B. Spectrix open data, presets as shipped | 0.82% (+1.7%) | 0.46% (−0.9%) | 0.73% (−3.3%) | 1.34% (−2.3%) | 0.52% (−1.7%) |
+| C. SpekPy 2.5.4, PTB set-up | 1.12% (+2.3%) | 0.24% (+1.5%) | 0.80% (+5.3%) | 1.12% (+3.6%) | 0.61% (+1.2%) |
+| D. Spectrix open data, PTB set-up | 1.07% (+2.5%) | 0.45% (+1.7%) | 0.89% (+5.0%) | 1.24% (+3.2%) | 0.45% (+1.2%) |
+| E. D + partial-wave angular emission | 1.12% (+2.5%) | 0.33% (+1.7%) | 0.75% (+4.9%) | 1.11% (+3.1%) | 0.40% (+1.1%) |
+| F. E + radiative loss (extended model) | 1.12% (+2.5%) | 0.33% (+1.7%) | 0.75% (+4.9%) | 1.11% (+3.1%) | 0.40% (+1.1%) |
+
+"PTB set-up" adds what the report documents and the presets leave out: the 250 µm Kapton monitor chamber, 50.0 mm Al for RQA10, and, for open data, air at PTB's reference conditions (20 °C, 101.3 kPa, 65 % relative humidity). Configurations A and C run SpekPy's own model and tables, including its NIST-derived bremsstrahlung and air tables.
+
+What the refinements do here:
+
+- **Partial-wave angular emission** brings HVL2 Al, HVL1 Cu, HVL2 Cu and mean energy closer to PTB, and moves HVL1 Al slightly away.
+- **Radiative loss** changes air kerma by less than 0.04 % at these energies, below the precision of the table.
+- **Anode roughness.** Fitted to all 36 HVL1 values, the layer comes out at 0 µm: PTB's beams are not harder than the model, so there is no roughness to find. The leave-one-out test confirms that the fit does not over-fit; it leaves every prediction unchanged. The fit itself is checked separately: it recovers a known 3 µm layer from synthetic HVLs to within 0.01 µm (test `roughness_fit_recovers_a_known_layer`).
 
 ## About the PTB reference values
 
@@ -39,35 +51,21 @@ PTB's calculation used their own coefficients: μen/ρ of air from Hubbell, and 
 
 **Reference values.** All 90 values used here (18 qualities × HVL1 Al, HVL2 Al, HVL1 Cu, HVL2 Cu, mean energy) match the report's Table 4.34 exactly.
 
-**Set-up.** The presets match PTB's Tables 2.3 and 2.4 in every respect but one:
+**Set-up.** The presets match PTB's Tables 2.3 and 2.4 except for two items, which the "PTB set-up" configurations correct:
 
 | Item | PTB report | Presets |
 |---|---|---|
 | Anode | tungsten, 20° | same |
 | Distance | 1.0 m | same (1 m of air) |
 | Window | 1.0 mm Be up to 120 kV; 7 mm Be at 150 kV | same |
+| Monitor chamber | 250 µm Kapton | missing |
 | Total Al filtration, RQR2–10 and RQA2–9 | as tabulated | same |
 | Total Al filtration, **RQA10** | **50.0 mm** | **42.5 mm** |
+| Air | reference conditions 20 °C, 101.3 kPa, 65 % RH (density 1.1974 × 10⁻³ g/cm³) | dry air |
 
-Apart from RQA10, the filtrations are PTB's own and were not fitted to the results.
+The filtrations are PTB's own and were not fitted to the results.
 
-The RQA10 case cannot be settled from the report alone:
-
-| RQA10 filtration | HVL1 Al | HVL2 Al | HVL1 Cu | HVL2 Cu | Mean energy |
-|---|---|---|---|---|---|
-| 42.5 mm Al (preset, used in the tables above) | −0.7% | −0.8% | −3.3% | −2.3% | −1.7% |
-| 50.0 mm Al (PTB Table 2.4) | +2.5% | +1.7% | +5.0% | +3.2% | +1.2% |
-
-PTB's measured RQA10 values fall between the two.
-
-**Not modelled: the monitor chamber.** PTB's set-up also has a 250 µm Kapton monitor chamber. A sensitivity check modelled it as 250 µm of polyimide (C₂₂H₁₀N₂O₅, 1.42 g/cm³) and used PTB's reference air density (1.1974 × 10⁻³ g/cm³) instead of the standard-atmosphere value. The results:
-
-| | HVL1 Al | Mean energy | Other quantities |
-|---|---|---|---|
-| Mean difference from PTB | 0.82% → 0.97% | 0.52% → 0.48% | change by less than 0.15% |
-| RQR9 HVL1 Al | +1.7% → +2.0% | | |
-
-The conclusions do not change.
+RQA10 cannot be settled from the report alone. With 42.5 mm Al every model is low (HVL1 Cu about −3 %); with PTB's 50.0 mm every model is high (about +5 %). PTB's measured values fall between the two. RQR10 and RQA10 are the only qualities measured on PTB's second X-ray unit (420 kV, 7 mm Be window).
 
 **PTB's own uncertainty.** PTB reports the uncertainty components of the HVL rather than one combined value:
 
@@ -77,7 +75,7 @@ The conclusions do not change.
 | High-energy tail | under 0.5% |
 | Tube voltage | negligible at their 10 V accuracy |
 
-The average Spectrix differences (0.5–1.3%) are of the same size as these components. The +1 to +2% HVL1 Al offset of the softest qualities (RQR) is slightly larger.
+The average differences of every model (0.2–1.3 %) are of the same size as these components. The +1.5 % HVL1 Al offset of the RQR qualities is slightly larger and appears in SpekPy and Spectrix alike.
 
 PTB permits copies of the report for personal use only, so it is cited here but not included in this repository.
 
@@ -85,7 +83,7 @@ PTB permits copies of the report for personal use only, so it is cited here but 
 
 Run every command from the repository root. You need:
 - the SpekPy data folder (`$SPEKPY_DATA`);
-- for the open-data checks, a folder `$OPEN` containing `epics2025/EPDL2025.ALL`, `epics2025/EADL2025.ALL` and `bremslib/BremsLib_v2.0.zip`.
+- for the open-data checks, a folder `$OPEN` containing `epics2025/EPDL2025.ALL`, `epics2025/EADL2025.ALL`, `epics2025/EEDL2025.ALL` and `bremslib/BremsLib_v2.0.zip`.
 
 **SpekPy comparison.** SpekPy runs as the reference in an isolated Python environment:
 

@@ -1,4 +1,5 @@
 use crate::error::{Error, Result};
+use crate::math;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -28,13 +29,15 @@ impl Tab1 {
             .unwrap_or(self.breaks.len() - 1);
         match self.laws[r] {
             1 => y0,
-            3 => y0 + (y1 - y0) * (v.ln() - x0.ln()) / (x1.ln() - x0.ln()),
+            3 => y0 + (y1 - y0) * (math::ln(v) - math::ln(x0)) / (math::ln(x1) - math::ln(x0)),
             4 if y0 > 0.0 && y1 > 0.0 => {
-                (y0.ln() + (y1.ln() - y0.ln()) * (v - x0) / (x1 - x0)).exp()
+                math::exp(math::ln(y0) + (math::ln(y1) - math::ln(y0)) * (v - x0) / (x1 - x0))
             }
-            5 if y0 > 0.0 && y1 > 0.0 => {
-                (y0.ln() + (y1.ln() - y0.ln()) * (v.ln() - x0.ln()) / (x1.ln() - x0.ln())).exp()
-            }
+            5 if y0 > 0.0 && y1 > 0.0 => math::exp(
+                math::ln(y0)
+                    + (math::ln(y1) - math::ln(y0)) * (math::ln(v) - math::ln(x0))
+                        / (math::ln(x1) - math::ln(x0)),
+            ),
             _ => y0 + (y1 - y0) * (v - x0) / (x1 - x0),
         }
     }
@@ -54,6 +57,32 @@ pub struct Subshell {
     pub binding_ev: f64,
     pub electrons: f64,
     pub transitions: Vec<Transition>,
+}
+
+enum Product {
+    Loss(Tab1),
+    Mean(Vec<f64>, Vec<f64>),
+}
+
+fn spectrum_mean(pts: &[(f64, f64)], lep: u32) -> Option<f64> {
+    let mut norm = 0.0;
+    let mut first = 0.0;
+    for w in pts.windows(2) {
+        let ((e0, b0), (e1, b1)) = (w[0], w[1]);
+        let h = e1 - e0;
+        match lep {
+            1 => {
+                norm += h * b0;
+                first += h * b0 * (e0 + e1) / 2.0;
+            }
+            2 => {
+                norm += h * (b0 + b1) / 2.0;
+                first += h * ((e0 * b0 + e1 * b1) / 3.0 + (e0 * b1 + e1 * b0) / 6.0);
+            }
+            _ => return None,
+        }
+    }
+    Some(if norm > 0.0 { first / norm } else { 0.0 })
 }
 
 pub struct Endf {
@@ -135,13 +164,16 @@ impl<'a> Reader<'a> {
     }
 
     fn tab1(&mut self) -> Option<(f64, f64, Tab1)> {
+        self.tab1_head().map(|(c, t)| (c[0], c[1], t))
+    }
+
+    fn tab1_head(&mut self) -> Option<([f64; 6], Tab1)> {
         let c = self.cont()?;
         let (nr, np) = (c[4] as usize, c[5] as usize);
         let interp = self.values(2 * nr)?;
         let pts = self.values(2 * np)?;
         Some((
-            c[0],
-            c[1],
+            c,
             Tab1 {
                 x: pts.iter().step_by(2).copied().collect(),
                 y: pts.iter().skip(1).step_by(2).copied().collect(),
@@ -214,6 +246,67 @@ impl Endf {
         r.tab1()
             .map(|(_, _, t)| Some(t))
             .ok_or_else(|| self.missing(&format!("Z = {z} MF {mf} MT {mt}: truncated")))
+    }
+
+    pub fn energy_loss(&self, z: u32, mt: u32) -> Result<Option<Tab1>> {
+        Ok(self.products(z, mt)?.into_iter().find_map(|p| match p {
+            (11, Product::Loss(t)) => Some(t),
+            _ => None,
+        }))
+    }
+
+    pub fn mean_secondary(&self, z: u32, mt: u32) -> Result<Option<(Vec<f64>, Vec<f64>)>> {
+        Ok(self.products(z, mt)?.into_iter().find_map(|p| match p {
+            (11, Product::Mean(e, m)) => Some((e, m)),
+            _ => None,
+        }))
+    }
+
+    fn products(&self, z: u32, mt: u32) -> Result<Vec<(u32, Product)>> {
+        let Some(mut r) = self.section(z, 26, mt) else {
+            return Ok(Vec::new());
+        };
+        let bad = || self.missing(&format!("Z = {z} MF 26 MT {mt}: truncated"));
+        let head = r.cont().ok_or_else(bad)?;
+        let mut out = Vec::new();
+        for _ in 0..head[4] as usize {
+            let (c, _) = r.tab1_head().ok_or_else(bad)?;
+            let (zap, law) = (c[0] as u32, c[3] as u32);
+            match law {
+                8 => {
+                    let (_, _, t) = r.tab1().ok_or_else(bad)?;
+                    out.push((zap, Product::Loss(t)));
+                }
+                1 => {
+                    let c = r.cont().ok_or_else(bad)?;
+                    let (lep, nr, ne) = (c[3] as u32, c[4] as usize, c[5] as usize);
+                    r.values(2 * nr).ok_or_else(bad)?;
+                    let mut e = Vec::with_capacity(ne);
+                    let mut m = Vec::with_capacity(ne);
+                    for _ in 0..ne {
+                        let l = r.cont().ok_or_else(bad)?;
+                        let (nw, na) = (l[4] as usize, l[3] as usize);
+                        let v = r.values(nw).ok_or_else(bad)?;
+                        let step = na + 2;
+                        let pts: Vec<(f64, f64)> =
+                            v.chunks_exact(step).map(|q| (q[0], q[1])).collect();
+                        e.push(l[1]);
+                        m.push(spectrum_mean(&pts, lep).ok_or_else(|| {
+                            self.missing(&format!(
+                                "Z = {z} MF 26 MT {mt}: unsupported secondary-energy law {lep}"
+                            ))
+                        })?);
+                    }
+                    out.push((zap, Product::Mean(e, m)));
+                }
+                _ => {
+                    return Err(
+                        self.missing(&format!("Z = {z} MF 26 MT {mt}: unsupported law {law}"))
+                    )
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn subshells(&self, z: u32) -> Result<Vec<Subshell>> {

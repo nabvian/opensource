@@ -1,4 +1,4 @@
-use crate::aniso::{self, BremSource, Emission, Shape, Target};
+use crate::aniso::{self, Angular, BremSource, Emission, Shape, Surface, Target};
 use crate::error::{Error, Result};
 use crate::math::{self, PI};
 use crate::numeric;
@@ -81,6 +81,28 @@ pub struct Params {
     pub tables: Tables,
     pub open: Option<Arc<OpenData>>,
     pub geometry: Geometry,
+    pub refine: Refinements,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Refinements {
+    pub angular: Angular,
+    pub anode_roughness_um: f64,
+    pub radiative_loss: bool,
+}
+
+impl Refinements {
+    pub fn extended() -> Self {
+        Self {
+            angular: Angular::PartialWave,
+            anode_roughness_um: 0.0,
+            radiative_loss: true,
+        }
+    }
+
+    pub fn is_spekpy(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,6 +172,7 @@ impl Default for Params {
             tables: Tables::Open,
             open: None,
             geometry: Geometry::default(),
+            refine: Refinements::default(),
         }
     }
 }
@@ -233,6 +256,7 @@ pub struct Beam {
     pub(crate) geometry: Geometry,
     pub(crate) k: Vec<f64>,
     pub(crate) emission: Emission,
+    pub(crate) surface: Surface,
     pub(crate) mu: Attenuation,
     pub(crate) muen_air: Vec<f64>,
     pub(crate) muen_water: Vec<f64>,
@@ -295,7 +319,21 @@ impl Beam {
         if !(g.z.is_finite() && g.z != 0.0 && g.x.is_finite() && g.y.is_finite()) {
             return Err(Error::input("x, y and z must be finite with z non-zero"));
         }
+        let r = p.refine;
+        if !(r.anode_roughness_um.is_finite() && r.anode_roughness_um >= 0.0) {
+            return Err(Error::input("anode roughness must be zero or positive"));
+        }
         let open = resolve_open(&p)?;
+        if r.radiative_loss && !open.as_ref().is_some_and(|o| o.has_electrons()) {
+            return Err(Error::input(
+                "radiative_loss needs electron data: build OpenData with OpenData::with_electrons",
+            ));
+        }
+        if open.is_none() && !r.is_spekpy() {
+            return Err(Error::input(
+                "refinements need open data: set Params::tables = Tables::Open and Params::open",
+            ));
+        }
         let dk = p.dk;
         let shift = p.shift.unwrap_or(0.0);
         let eps = 1e-6;
@@ -324,10 +362,22 @@ impl Beam {
             thick_um: p.thick,
             trans: p.trans,
             open: open.as_deref(),
+            angular: r.angular,
         };
         let brem_source = input.brsrc;
-        let emission = aniso::emission(&data, &input)?;
-        Beam::assemble(data, p, open, kvp, th, physics, brem_source, k, emission)
+        let (emission, surface) = aniso::emission(&data, &input)?;
+        Beam::assemble(
+            data,
+            p,
+            open,
+            kvp,
+            th,
+            physics,
+            brem_source,
+            k,
+            emission,
+            surface,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -341,22 +391,27 @@ impl Beam {
         brem_source: BremSource,
         k: Vec<f64>,
         emission: Emission,
+        surface: Surface,
     ) -> Result<Self> {
         let g = p.geometry;
         let source = p.mu_data_source.unwrap_or(MuSource::Pene);
         let bet = math::atan(g.y / g.z);
         let alpp = PI / 2.0 - th * PI / 180.0 - math::atan(g.x / g.z);
-        let base = emitted(&emission, k.len(), &g, alpp, bet);
+        let surface_cm = p.refine.anode_roughness_um * 1e-4;
+        let base = emitted(&emission, &surface, surface_cm, k.len(), &g, alpp, bet);
+        let rad = p.refine.radiative_loss;
         Ok(Self {
             mu: match &open {
                 Some(o) => Attenuation::Open(o.clone()),
                 None => Attenuation::Table(data.mu(source)?),
             },
             muen_air: match open.as_ref().and_then(|o| o.air.clone().map(|a| (o, a))) {
+                Some((o, air)) if rad => o.muen_composition_radiative(&air, &k)?,
                 Some((o, air)) => o.muen_composition(&air, &k)?,
                 None => data.muen(source, Medium::Air)?.eval(&k),
             },
             muen_water: match &open {
+                Some(o) if rad => o.muen_composition_radiative(&o.water()?, &k)?,
                 Some(o) => o.muen_composition(&o.water()?, &k)?,
                 None => data.muen(source, Medium::Water)?.eval(&k),
             },
@@ -378,6 +433,7 @@ impl Beam {
             },
             k,
             emission,
+            surface,
             materials: HashMap::new(),
             mu_cache: HashMap::new(),
             filtration: Filtration::default(),
@@ -416,6 +472,40 @@ impl Beam {
             s.filter(filter, *t)?;
         }
         Ok((s, pr))
+    }
+
+    pub fn set_anode_roughness(&mut self, um: f64) -> Result<&mut Self> {
+        if !(um.is_finite() && um >= 0.0) {
+            return Err(Error::input("anode roughness must be zero or positive"));
+        }
+        if um > 0.0 && (self.external.is_some() || self.surface.mu_brem.is_empty()) {
+            return Err(Error::Unsupported(
+                "anode roughness needs a modelled beam, not an imported spectrum".into(),
+            ));
+        }
+        self.params.refine.anode_roughness_um = um;
+        let g = self.geometry;
+        let bet = math::atan(g.y / g.z);
+        let alpp = PI / 2.0 - self.th * PI / 180.0 - math::atan(g.x / g.z);
+        self.base = emitted(
+            &self.emission,
+            &self.surface,
+            um * 1e-4,
+            self.k.len(),
+            &g,
+            alpp,
+            bet,
+        );
+        match self.reference {
+            Some(Reference::Kerma(v)) => {
+                self.set_ref_kerma(Some(v));
+            }
+            Some(Reference::Flu(v)) => {
+                self.set_ref_flu(Some(v));
+            }
+            None => {}
+        }
+        Ok(self)
     }
 
     pub fn kvp(&self) -> f64 {
@@ -554,7 +644,15 @@ impl Beam {
         let base: &[f64] = if g == &self.geometry {
             &self.base
         } else {
-            fresh = emitted(&self.emission, nk, g, alpp, bet);
+            fresh = emitted(
+                &self.emission,
+                &self.surface,
+                self.params.refine.anode_roughness_um * 1e-4,
+                nk,
+                g,
+                alpp,
+                bet,
+            );
             &fresh
         };
         (0..nk).map(|i| scale * fext[i] * base[i]).collect()
@@ -787,8 +885,30 @@ pub(crate) fn resolve_open(p: &Params) -> Result<Option<Arc<OpenData>>> {
     }
 }
 
-fn emitted(emission: &Emission, nk: usize, g: &Geometry, alpp: f64, bet: f64) -> Vec<f64> {
+fn emitted(
+    emission: &Emission,
+    surface: &Surface,
+    surface_cm: f64,
+    nk: usize,
+    g: &Geometry,
+    alpp: f64,
+    bet: f64,
+) -> Vec<f64> {
     let (bf, cf) = (g.brem as u8 as f64, g.char as u8 as f64);
+    let rough = surface_cm > 0.0 && !surface.mu_brem.is_empty();
+    let path = match emission {
+        Emission::Depth { .. } => {
+            math::sqrt(1.0 + math::pow(math::tan(bet), 2.0) + math::pow(math::tan(alpp), 2.0))
+        }
+        Emission::Summed { .. } => surface.summed_path,
+    };
+    let layer = |mu: &[f64], i: usize| {
+        if rough {
+            math::exp(-mu[i] * surface_cm * path)
+        } else {
+            1.0
+        }
+    };
     match emission {
         Emission::Depth {
             brem_kt,
@@ -809,13 +929,25 @@ fn emitted(emission: &Emission, nk: usize, g: &Geometry, alpp: f64, bet: f64) ->
                     let c: Vec<f64> = (0..ntc)
                         .map(|j| char_kt[i * ntc + j] * math::exp(-filt_char[i * ntc + j] * ft))
                         .collect();
-                    numeric::trapz(&b, t) * bf + numeric::trapz(&c, t_char) * cf
+                    if rough {
+                        numeric::trapz(&b, t) * bf * layer(&surface.mu_brem, i)
+                            + numeric::trapz(&c, t_char) * cf * layer(&surface.mu_char, i)
+                    } else {
+                        numeric::trapz(&b, t) * bf + numeric::trapz(&c, t_char) * cf
+                    }
                 })
                 .collect()
         }
-        Emission::Summed { brem_k, char_k } => {
-            (0..nk).map(|i| brem_k[i] * bf + char_k[i] * cf).collect()
-        }
+        Emission::Summed { brem_k, char_k } => (0..nk)
+            .map(|i| {
+                if rough {
+                    brem_k[i] * bf * layer(&surface.mu_brem, i)
+                        + char_k[i] * cf * layer(&surface.mu_char, i)
+                } else {
+                    brem_k[i] * bf + char_k[i] * cf
+                }
+            })
+            .collect(),
     }
 }
 
