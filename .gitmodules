@@ -1,0 +1,15 @@
+[submodule "libraries/python/graphspace"]
+	path = libraries/python/graphspace
+	url = https://github.com/nabvian/graphspace.git
+[submodule "open-core/rust/orphara-engine"]
+	path = open-core/rust/orphara-engine
+	url = https://github.com/nabvian/orphara-engine.git
+[submodule "open-core/typescript/caretrace-core"]
+	path = open-core/typescript/caretrace-core
+	url = https://github.com/nabvian/caretrace-core.git
+[submodule "projects/benchmarks/qbenchmed"]
+	path = projects/benchmarks/qbenchmed
+	url = https://github.com/nabvian/qbenchmed.git
+[submodule "open-data/umna-benchmarks"]
+	path = open-data/umna-benchmarks
+	url = https://github.com/nabvian/umna-benchmarks.git

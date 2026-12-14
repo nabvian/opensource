@@ -6,7 +6,7 @@ license.workspace = true
 description = "X-ray spectrum toolkit: tube spectra, filtration, half-value layers, kerma and beam quality"
 readme = "../README.md"
 repository = "https://github.com/nabvian/opensource"
-homepage = "https://nabvian.github.io/opensource/rust/libraries/spectrix/"
+homepage = "https://nabvian.github.io/opensource/libraries/rust/spectrix/"
 keywords = ["x-ray", "spectrum", "radiation", "dosimetry", "physics"]
 categories = ["science"]
 

@@ -3,11 +3,11 @@ name: Spectrix
 on:
   push:
     paths:
-      - "rust/libraries/spectrix/**"
+      - "libraries/rust/spectrix/**"
       - ".github/workflows/spectrix.yml"
   pull_request:
     paths:
-      - "rust/libraries/spectrix/**"
+      - "libraries/rust/spectrix/**"
       - ".github/workflows/spectrix.yml"
 
 jobs:
@@ -18,7 +18,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: rust/libraries/spectrix
+        working-directory: libraries/rust/spectrix
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
